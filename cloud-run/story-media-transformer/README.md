@@ -1,7 +1,7 @@
-# Instagram Media Transformer
+# Social Media Transformer
 
-Google Driveの画像・動画をInstagram StoriesまたはReels用の
-1080×1920へ変換するCloud Run Jobです。
+Google Driveの画像・動画をInstagram Stories、Reels、または
+X用の配信形式へ変換するCloud Run Jobです。
 
 ## 処理内容
 
@@ -13,6 +13,9 @@ Google Driveの画像・動画をInstagram StoriesまたはReels用の
 - V4署名URLと変換結果JSONを生成
 - Storiesは60秒以内、Reelsは3秒以上15分以内を検証
 - Reels動画はCFR、最大10Mbps、AAC 48kHz/2ch/128kbpsへ正規化
+- X動画は縦横比と向きを保ったまま1080p上限へ変換
+- X動画はH.264 High、YUV420p、AAC-LC、CFR、closed GOPへ正規化
+- Xは0.5〜140秒、512MiB以内を検証
 - 同じ`MEDIA_JOB_ID`の再実行では既存出力を再利用
 
 ## 必要なAPI
@@ -208,6 +211,21 @@ REEL_TRANSFORM_MAX_DELAY_MINUTES=30
 
 Jobの固定環境変数へ`MEDIA_TARGET=reels`を設定し、Apps Scriptの
 実行overrideでは`MEDIA_JOB_ID`、Drive revision、GCS出力先を渡す。
+
+X用の並行Jobでは次を使用する。
+
+```text
+X_TRANSFORM_MODE=enforce
+X_TRANSFORM_JOB_NAME=x-video-transformer
+MEDIA_TARGET=x
+```
+
+`checkAndPost`は予約時刻の120分前からX動画を事前変換する。
+変換後の非公開GCSオブジェクトは署名URLのRangeリクエストで
+5MiBずつXへチャンク送信される。署名URLはシートやログに出力しない。
+
+X変換の緊急停止は`pauseXVideoTransformForHibi()`、変換を外す場合は
+`useLegacyXVideoTransformForHibi()`、再開は`enableXVideoTransformForHibi()`を実行する。
 
 設定後、Apps Scriptエディタから以下を順番に実行する。
 

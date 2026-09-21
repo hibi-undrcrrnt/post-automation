@@ -15,8 +15,10 @@ OUTPUT_HEIGHT = 1920
 STORY_MAX_VIDEO_SECONDS = 60.0
 REEL_MIN_VIDEO_SECONDS = 3.0
 REEL_MAX_VIDEO_SECONDS = 15.0 * 60.0
+X_MIN_VIDEO_SECONDS = 0.5
+X_MAX_VIDEO_SECONDS = 140.0
 DEFAULT_OUTPUT_FRAME_RATE = "30"
-SUPPORTED_MEDIA_TARGETS = {"stories", "reels"}
+SUPPORTED_MEDIA_TARGETS = {"stories", "reels", "x"}
 SUPPORTED_IMAGE_MIME_TYPES = {
     "image/jpeg",
     "image/png",
@@ -192,7 +194,7 @@ def normalize_media_target(media_target: str) -> str:
     normalized = str(media_target or "").strip().lower()
     if normalized not in SUPPORTED_MEDIA_TARGETS:
         raise TransformError(
-            "MEDIA_TARGET must be stories or reels: "
+            "MEDIA_TARGET must be stories, reels, or x: "
             f"{media_target or 'empty'}"
         )
     return normalized
@@ -236,17 +238,27 @@ def validate_video_probe(
     duration = parse_duration_seconds(probe)
     if duration is None:
         raise TransformError("Video duration could not be determined")
-    minimum = 0.0 if target == "stories" else REEL_MIN_VIDEO_SECONDS
-    maximum = (
-        STORY_MAX_VIDEO_SECONDS
-        if target == "stories"
-        else REEL_MAX_VIDEO_SECONDS
-    )
-    if duration <= minimum or duration > maximum:
-        label = "Instagram Stories" if target == "stories" else "Instagram Reels"
+    if target == "stories":
+        minimum = 0.0
+        maximum = STORY_MAX_VIDEO_SECONDS
+        label = "Instagram Stories"
+        too_short = duration <= minimum
+    elif target == "reels":
+        minimum = REEL_MIN_VIDEO_SECONDS
+        maximum = REEL_MAX_VIDEO_SECONDS
+        label = "Instagram Reels"
+        too_short = duration < minimum
+    else:
+        minimum = X_MIN_VIDEO_SECONDS
+        maximum = X_MAX_VIDEO_SECONDS
+        label = "X"
+        too_short = duration < minimum
+    if too_short or duration > maximum:
+        minimum_label = f"{minimum:g}"
+        maximum_label = f"{maximum:g}"
         raise TransformError(
-            f"{label} video duration must be greater than "
-            f"{minimum:.0f} seconds and at most {maximum:.0f} seconds: "
+            f"{label} video duration must be at least "
+            f"{minimum_label} seconds and at most {maximum_label} seconds: "
             f"{duration:.3f}"
         )
 
@@ -259,6 +271,13 @@ def can_copy_without_transcoding(
 ) -> bool:
     target = normalize_media_target(media_target)
     stream = first_video_stream(probe)
+    if target == "x":
+        if media_kind != "video":
+            return False
+        validate_video_probe(probe, target)
+        # X入力はコンテナ名や拡張子だけでは内部コーデックを保証できない。
+        # 毎回再エンコードし、H.264/AAC/Closed GOPへ揃える。
+        return False
     if (
         int(stream.get("width") or 0) != OUTPUT_WIDTH
         or int(stream.get("height") or 0) != OUTPUT_HEIGHT
@@ -304,6 +323,31 @@ def video_filter(background_color: str) -> str:
     )
 
 
+def x_video_filter(probe: dict[str, Any]) -> str:
+    stream = first_video_stream(probe)
+    width = int(stream.get("width") or 0)
+    height = int(stream.get("height") or 0)
+    if width <= 0 or height <= 0:
+        raise TransformError("Input video dimensions could not be determined")
+    if stream_rotation(stream) in {90, 270}:
+        width, height = height, width
+
+    if width > height:
+        maximum_width, maximum_height = 1920, 1080
+    elif height > width:
+        maximum_width, maximum_height = 1080, 1920
+    else:
+        maximum_width, maximum_height = 1080, 1080
+
+    return (
+        "scale="
+        f"{maximum_width}:{maximum_height}:"
+        "force_original_aspect_ratio=decrease:"
+        "force_divisible_by=2,"
+        "setsar=1"
+    )
+
+
 def build_image_command(
     input_path: Path,
     output_path: Path,
@@ -330,7 +374,16 @@ def build_video_command(
     background_color: str,
     output_frame_rate: str = DEFAULT_OUTPUT_FRAME_RATE,
     output_level: str = "4.1",
+    media_target: str = "stories",
+    input_probe: dict[str, Any] | None = None,
 ) -> list[str]:
+    target = normalize_media_target(media_target)
+    if target == "x":
+        if input_probe is None:
+            raise TransformError("X conversion requires the input probe")
+        output_filter = x_video_filter(input_probe)
+    else:
+        output_filter = video_filter(background_color)
     return [
         "ffmpeg",
         "-y",
@@ -346,7 +399,7 @@ def build_video_command(
         "-1",
         "-dn",
         "-vf",
-        video_filter(background_color),
+        output_filter,
         "-c:v",
         "libx264",
         "-preset",
@@ -359,6 +412,8 @@ def build_video_command(
         str(output_level),
         "-pix_fmt",
         "yuv420p",
+        "-x264-params",
+        "open-gop=0",
         "-fps_mode",
         "cfr",
         "-r",
@@ -371,6 +426,8 @@ def build_video_command(
         "+faststart",
         "-c:a",
         "aac",
+        "-profile:a",
+        "aac_low",
         "-ar",
         "48000",
         "-ac",
@@ -418,7 +475,20 @@ def validate_output_probe(
     stream = first_video_stream(probe)
     width = int(stream.get("width") or 0)
     height = int(stream.get("height") or 0)
-    if width != OUTPUT_WIDTH or height != OUTPUT_HEIGHT:
+    if target == "x":
+        if media_kind != "video":
+            raise TransformError("X media target only supports video")
+        if width <= 0 or height <= 0:
+            raise TransformError("X output dimensions are invalid")
+        if width >= height:
+            dimensions_valid = width <= 1920 and height <= 1080
+        else:
+            dimensions_valid = width <= 1080 and height <= 1920
+        if not dimensions_valid:
+            raise TransformError(
+                f"X output resolution exceeds 1080p bounds: {width}x{height}"
+            )
+    elif width != OUTPUT_WIDTH or height != OUTPUT_HEIGHT:
         raise TransformError(
             f"Output resolution is {width}x{height}; "
             f"expected {OUTPUT_WIDTH}x{OUTPUT_HEIGHT}"
@@ -465,11 +535,11 @@ def validate_output_probe(
         if audio:
             sample_rate = int(audio.get("sample_rate") or 0)
             channels = int(audio.get("channels") or 0)
-            if target == "reels" and sample_rate != 48000:
+            if target in {"reels", "x"} and sample_rate != 48000:
                 raise TransformError(
                     f"Output audio sample rate is {sample_rate}; expected 48000"
                 )
-            if target == "reels" and (channels < 1 or channels > 2):
+            if target in {"reels", "x"} and (channels < 1 or channels > 2):
                 raise TransformError(
                     f"Output audio channels is {channels}; expected 1 or 2"
                 )
@@ -479,7 +549,7 @@ def validate_output_probe(
                 details["audio_channels"] = channels
         frame_rate = parse_frame_rate(stream.get("avg_frame_rate"))
         nominal_frame_rate = parse_frame_rate(stream.get("r_frame_rate"))
-        if target == "reels" and (
+        if target in {"reels", "x"} and (
             frame_rate is None
             or nominal_frame_rate is None
             or frame_rate < 23.0

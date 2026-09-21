@@ -115,6 +115,27 @@ test('HTTP再試行対象を分類する', () => {
   assert.equal(context.isRetryableHttpStatus_(422), false);
 });
 
+test('変換済み署名URLから指定Rangeだけを取得する', () => {
+  let request;
+  context.fetchWithContext_ = (url, options, operation) => {
+    request = { url, options, operation };
+    return {
+      getResponseCode: () => 206,
+      getAllHeaders: () => ({ 'Content-Range': 'bytes 5-9/20' }),
+      getContent: () => [5, 6, 7, 8, 9],
+    };
+  };
+
+  const bytes = context.fetchXVideoByteRange_({
+    sourceType: 'http',
+    sourceUrl: 'https://storage.example/signed.mp4',
+  }, 5, 9);
+
+  assert.deepEqual(Array.from(bytes), [5, 6, 7, 8, 9]);
+  assert.equal(request.url, 'https://storage.example/signed.mp4');
+  assert.equal(request.options.headers.Range, 'bytes=5-9');
+});
+
 test('X動画メタデータ要件を検証する', () => {
   assert.doesNotThrow(() => context.validateXVideoMetadata_({
     mimeType: 'video/mp4',
@@ -167,6 +188,7 @@ test('投稿済みXジョブは外部APIを再呼び出さない', () => {
     'text',
     '',
     'video',
+    new Date(),
     Date.now() + 60000
   );
   assert.equal(result.completed, true);
@@ -307,6 +329,7 @@ test('TweetのHTTPエラーは既知失敗としてreadyへ戻す', () => {
       'text',
       '',
       '',
+      new Date(),
       Date.now() + 60000
     ),
     /rate limited/

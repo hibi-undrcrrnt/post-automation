@@ -16,6 +16,7 @@ from transformer.core import (
     validate_source_revision,
     validate_video_probe,
     video_filter,
+    x_video_filter,
 )
 
 
@@ -59,6 +60,43 @@ class CoreTest(unittest.TestCase):
             "color=0x000000,setsar=1",
         )
 
+    def test_x_filter_preserves_landscape_orientation_at_1080p(self):
+        self.assertEqual(
+            x_video_filter(
+                {
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "width": 3840,
+                            "height": 2160,
+                        }
+                    ]
+                }
+            ),
+            "scale=1920:1080:"
+            "force_original_aspect_ratio=decrease:"
+            "force_divisible_by=2,setsar=1",
+        )
+
+    def test_x_filter_preserves_rotated_portrait_orientation(self):
+        self.assertEqual(
+            x_video_filter(
+                {
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "width": 1920,
+                            "height": 1080,
+                            "tags": {"rotate": "90"},
+                        }
+                    ]
+                }
+            ),
+            "scale=1080:1920:"
+            "force_original_aspect_ratio=decrease:"
+            "force_divisible_by=2,setsar=1",
+        )
+
     def test_image_command_outputs_one_jpeg_frame(self):
         command = build_image_command(
             Path("/tmp/input"),
@@ -87,6 +125,32 @@ class CoreTest(unittest.TestCase):
         self.assertIn("-ac", command)
         self.assertIn("-maxrate", command)
         self.assertIn("10M", command)
+
+    def test_x_video_command_enforces_supported_codecs_and_closed_gop(self):
+        probe = {
+            "format": {"duration": "30.0"},
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "width": 3840,
+                    "height": 2160,
+                }
+            ],
+        }
+        command = build_video_command(
+            Path("/tmp/input"),
+            Path("/tmp/output.mp4"),
+            "000000",
+            "30",
+            "4.2",
+            "x",
+            probe,
+        )
+        self.assertTrue(
+            any("scale=1920:1080" in argument for argument in command)
+        )
+        self.assertIn("open-gop=0", command)
+        self.assertIn("aac_low", command)
 
     def test_video_copy_command_remuxes_without_quality_loss(self):
         command = build_video_copy_command(
@@ -148,6 +212,30 @@ class CoreTest(unittest.TestCase):
                             ],
                         },
                         "reels",
+                    )
+
+    def test_x_accepts_only_half_to_one_hundred_forty_seconds(self):
+        base_probe = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "width": 1920,
+                    "height": 1080,
+                }
+            ]
+        }
+        for duration in ("0.5", "140"):
+            with self.subTest(duration=duration):
+                validate_video_probe(
+                    {**base_probe, "format": {"duration": duration}},
+                    "x",
+                )
+        for duration in ("0.499", "140.001"):
+            with self.subTest(duration=duration):
+                with self.assertRaisesRegex(TransformError, "X video"):
+                    validate_video_probe(
+                        {**base_probe, "format": {"duration": duration}},
+                        "x",
                     )
 
     def test_reels_preserves_compliant_cfr_and_normalizes_vfr(self):
@@ -279,6 +367,61 @@ class CoreTest(unittest.TestCase):
                 "reels",
             )
         )
+
+    def test_x_always_transcodes_even_an_h264_mp4(self):
+        probe = {
+            "format": {"duration": "30.0"},
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "width": 1920,
+                    "height": 1080,
+                    "codec_name": "h264",
+                    "pix_fmt": "yuv420p",
+                },
+                {
+                    "codec_type": "audio",
+                    "codec_name": "aac",
+                },
+            ],
+        }
+        self.assertFalse(
+            can_copy_without_transcoding(
+                probe,
+                "video",
+                "video/mp4",
+                "x",
+            )
+        )
+
+    def test_validates_x_landscape_1080p_output(self):
+        details = validate_output_probe(
+            {
+                "format": {"duration": "30.0"},
+                "streams": [
+                    {
+                        "codec_type": "video",
+                        "width": 1920,
+                        "height": 1080,
+                        "codec_name": "h264",
+                        "pix_fmt": "yuv420p",
+                        "avg_frame_rate": "30/1",
+                        "r_frame_rate": "30/1",
+                    },
+                    {
+                        "codec_type": "audio",
+                        "codec_name": "aac",
+                        "profile": "LC",
+                        "sample_rate": "48000",
+                        "channels": 2,
+                    },
+                ],
+            },
+            "video",
+            "x",
+        )
+        self.assertEqual(details["width"], 1920)
+        self.assertEqual(details["height"], 1080)
 
     def test_validates_reels_audio_and_frame_rate(self):
         details = validate_output_probe(

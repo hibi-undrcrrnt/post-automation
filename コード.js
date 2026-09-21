@@ -363,13 +363,99 @@ function resetExpiredXVideoSession_(video) {
   return true;
 }
 
-function processXVideoUpload_(job, videoUrl, props, deadlineMs) {
+function resolveXVideoSource_(videoSource) {
+  if (
+    videoSource &&
+    typeof videoSource === 'object' &&
+    videoSource.sourceType === 'http'
+  ) {
+    const metadata = {
+      sourceType: 'http',
+      sourceUrl: String(videoSource.sourceUrl || ''),
+      sourceUrlExpiresAt: String(videoSource.sourceUrlExpiresAt || ''),
+      sourceFingerprint: String(videoSource.sourceFingerprint || ''),
+      fileId: '',
+      fileName: String(videoSource.fileName || 'x-1080p.mp4'),
+      mimeType: String(videoSource.mimeType || ''),
+      totalBytes: Number(videoSource.totalBytes),
+      modifiedTime: String(videoSource.modifiedTime || ''),
+      durationMillis: Number(videoSource.durationMillis),
+      width: Number(videoSource.width),
+      height: Number(videoSource.height),
+    };
+    if (!metadata.sourceUrl || !metadata.sourceFingerprint) {
+      throw new Error('X変換済み動画の取得情報が不足しています。');
+    }
+    validateXVideoMetadata_(metadata);
+    return metadata;
+  }
+
+  const fileId = extractDriveFileId_(videoSource);
+  const metadata = getDriveVideoMetadata_(fileId);
+  validateXVideoMetadata_(metadata);
+  metadata.sourceType = 'drive';
+  metadata.sourceUrl = '';
+  metadata.sourceUrlExpiresAt = '';
+  metadata.sourceFingerprint = '';
+  return metadata;
+}
+
+function assertXVideoSourceUnchanged_(job, video) {
+  if (video.sourceType === 'http') {
+    const transform = job.x && job.x.transform;
+    if (
+      !transform ||
+      transform.fingerprint !== video.sourceFingerprint
+    ) {
+      const error = new Error(
+        'X変換済み動画の保存状態がアップロード元と一致しません。'
+      );
+      error.retryable = false;
+      throw error;
+    }
+    // 署名URLだけが更新されても、同じ変換フィンガープリントなら
+    // GCS上の同一オブジェクトなのでチャンク送信を安全に再開できる。
+    if (transform.outputUrl && transform.outputUrl !== video.sourceUrl) {
+      video.sourceUrl = transform.outputUrl;
+      video.sourceUrlExpiresAt = transform.outputUrlExpiresAt;
+    }
+    if (
+      video.phase !== 'processing' &&
+      video.phase !== 'ready' &&
+      new Date(video.sourceUrlExpiresAt).getTime() <= Date.now() + 5 * 60 * 1000
+    ) {
+      const error = new Error(
+        'X変換済み動画の署名URLがアップロード完了前に失効します。'
+      );
+      error.retryable = false;
+      throw error;
+    }
+    return;
+  }
+
+  const currentMetadata = getDriveVideoMetadata_(video.fileId);
+  if (
+    currentMetadata.totalBytes !== video.totalBytes ||
+    currentMetadata.modifiedTime !== video.modifiedTime
+  ) {
+    const error = new Error(
+      'Drive動画がアップロード途中で更新されました。' +
+      'ジョブを破棄せず手動確認してください。'
+    );
+    error.retryable = false;
+    throw error;
+  }
+}
+
+function processXVideoUpload_(job, videoSource, props, deadlineMs) {
   let video = job.x.video;
   if (!video) {
-    const fileId = extractDriveFileId_(videoUrl);
-    const metadata = getDriveVideoMetadata_(fileId);
-    validateXVideoMetadata_(metadata);
+    const metadata = resolveXVideoSource_(videoSource);
     video = {
+      sourceType: metadata.sourceType,
+      sourceUrl: metadata.sourceUrl,
+      sourceUrlExpiresAt: metadata.sourceUrlExpiresAt,
+      sourceFingerprint: metadata.sourceFingerprint,
       fileId: metadata.fileId,
       fileName: metadata.fileName,
       mimeType: metadata.mimeType,
@@ -388,18 +474,7 @@ function processXVideoUpload_(job, videoUrl, props, deadlineMs) {
     job.x.video = video;
     savePostJob_(job);
   } else {
-    const currentMetadata = getDriveVideoMetadata_(video.fileId);
-    if (
-      currentMetadata.totalBytes !== video.totalBytes ||
-      currentMetadata.modifiedTime !== video.modifiedTime
-    ) {
-      const error = new Error(
-        'Drive動画がアップロード途中で更新されました。' +
-        'ジョブを破棄せず手動確認してください。'
-      );
-      error.retryable = false;
-      throw error;
-    }
+    assertXVideoSourceUnchanged_(job, video);
     if (resetExpiredXVideoSession_(video)) {
       savePostJob_(job);
     }
@@ -433,8 +508,8 @@ function processXVideoUpload_(job, videoUrl, props, deadlineMs) {
       video.totalBytes,
       VIDEO_CHUNK_BYTES
     );
-    const chunk = fetchDriveByteRange_(
-      video.fileId,
+    const chunk = fetchXVideoByteRange_(
+      video,
       range.start,
       range.end
     );
@@ -655,19 +730,49 @@ function fetchDriveByteRange_(fileId, start, end) {
     muteHttpExceptions: true,
   }, 'Drive range ' + start + '-' + end, true);
 
+  return validateByteRangeResponse_(
+    response,
+    start,
+    end,
+    'Drive range ' + start + '-' + end
+  );
+}
+
+function fetchHttpByteRange_(url, start, end) {
+  const response = fetchWithContext_(url, {
+    method: 'get',
+    headers: {
+      Range: 'bytes=' + start + '-' + end,
+    },
+    followRedirects: true,
+    muteHttpExceptions: true,
+  }, 'X transformed range ' + start + '-' + end, true);
+  return validateByteRangeResponse_(
+    response,
+    start,
+    end,
+    'X transformed range ' + start + '-' + end
+  );
+}
+
+function fetchXVideoByteRange_(video, start, end) {
+  if (video.sourceType === 'http') {
+    return fetchHttpByteRange_(video.sourceUrl, start, end);
+  }
+  return fetchDriveByteRange_(video.fileId, start, end);
+}
+
+function validateByteRangeResponse_(response, start, end, operation) {
   if (response.getResponseCode() !== 206) {
     if (response.getResponseCode() === 200) {
       const error = new Error(
-        'Drive APIがRangeを無視してファイル全体を返しました。' +
+        operation + 'でRangeが無視され、ファイル全体が返されました。' +
         '安全のためアップロードを中止します。'
       );
       error.retryable = false;
       throw error;
     }
-    throw createHttpError_(
-      'Drive range ' + start + '-' + end,
-      response
-    );
+    throw createHttpError_(operation, response);
   }
 
   const headers = response.getAllHeaders();
@@ -683,7 +788,7 @@ function fetchDriveByteRange_(fileId, start, end) {
     Number(rangeMatch[2]) !== end
   ) {
     throw new Error(
-      'Drive APIのContent-Rangeが要求と一致しません: ' +
+      operation + 'のContent-Rangeが要求と一致しません: ' +
       contentRange + ' (expected ' + start + '-' + end + ')'
     );
   }
@@ -692,7 +797,7 @@ function fetchDriveByteRange_(fileId, start, end) {
   const expectedLength = end - start + 1;
   if (bytes.length !== expectedLength) {
     throw new Error(
-      'Drive APIの取得バイト数が一致しません: actual=' +
+      operation + 'の取得バイト数が一致しません: actual=' +
       bytes.length + ', expected=' + expectedLength
     );
   }
@@ -888,6 +993,7 @@ function createPostJob_(row, rowNumber, enabledTargets) {
     x: {
       imageMediaId: null,
       video: null,
+      transform: null,
       postState: 'not_started',
       tweetId: null,
     },
@@ -985,7 +1091,14 @@ function wrapTargetError_(error, target, mediaLabel, job) {
   return wrapped;
 }
 
-function processXTarget_(job, text, image, video, deadlineMs) {
+function processXTarget_(
+  job,
+  text,
+  image,
+  video,
+  scheduledAt,
+  deadlineMs
+) {
   if (job.x.postState === 'posted') {
     return { completed: true };
   }
@@ -1027,9 +1140,16 @@ function processXTarget_(job, text, image, video, deadlineMs) {
   }
 
   if (video) {
-    const videoResult = processXVideoUpload_(
+    const preparation = advanceXVideoTransform_(
       job,
       video,
+      scheduledAt,
+      deadlineMs
+    );
+    if (!preparation.completed) return preparation;
+    const videoResult = processXVideoUpload_(
+      job,
+      preparation.source,
       props,
       deadlineMs
     );
@@ -1235,6 +1355,7 @@ function postRowToEnabledTargets_(
           text,
           image,
           video,
+          row[0],
           deadlineMs
         );
         if (!xResult.completed) {
@@ -1286,6 +1407,16 @@ function postRowToEnabledTargets_(
 function getPendingStatus_(job) {
   const story = job.instagram && job.instagram.story;
   const reel = job.instagram && job.instagram.reel;
+  const xTransform = job.x && job.x.transform;
+  if (
+    xTransform &&
+    (
+      xTransform.phase === 'submitted' ||
+      xTransform.phase === 'processing'
+    )
+  ) {
+    return POST_STATUS.PROCESSING;
+  }
   if (
     reel &&
     (
@@ -1360,6 +1491,20 @@ function buildProgressMessage_(job, status) {
 
   const story = job.instagram && job.instagram.story;
   const reel = job.instagram && job.instagram.reel;
+  const xTransform = job.x && job.x.transform;
+  if (
+    xTransform &&
+    status === POST_STATUS.PROCESSING &&
+    (
+      xTransform.phase === 'submitted' ||
+      xTransform.phase === 'processing'
+    )
+  ) {
+    return (
+      'X動画1080p変換中: phase=' + xTransform.phase +
+      ', attempt=' + xTransform.attempts
+    );
+  }
   if (
     reel &&
     status === POST_STATUS.PROCESSING &&
@@ -1482,6 +1627,9 @@ function checkAndPostLocked_() {
   if (data.length === 0) return;
 
   validatePostTargetColumns_(data[0]);
+
+  // 予約時刻より前にX動画を1080p/H.264/AACへ非同期変換する。
+  prepareXVideosFromData_(data, deadlineMs);
 
   const now = new Date();
 

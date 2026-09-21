@@ -43,6 +43,7 @@ logging.basicConfig(
 )
 LOGGER = logging.getLogger(__name__)
 MAX_INPUT_BYTES = 1024 * 1024 * 1024
+X_MAX_OUTPUT_BYTES = 512 * 1024 * 1024
 
 
 def required_env(name: str) -> str:
@@ -237,6 +238,8 @@ def run() -> None:
     media_kind = required_env("MEDIA_KIND")
     if media_kind not in {"image", "video"}:
         raise TransformError("MEDIA_KIND must be image or video")
+    if media_target == "x" and media_kind != "video":
+        raise TransformError("X media target only supports video")
 
     background_color = normalize_background_color(
         os.getenv("BACKGROUND_COLOR", "000000")
@@ -313,7 +316,9 @@ def run() -> None:
                     output_path,
                     background_color,
                     choose_output_frame_rate(input_probe),
-                    "4.2" if media_target == "reels" else "4.1",
+                    "4.2" if media_target in {"reels", "x"} else "4.1",
+                    media_target,
+                    input_probe,
                 )
             else:
                 command = build_image_command(
@@ -337,9 +342,15 @@ def run() -> None:
             else:
                 LOGGER.info("Starting FFmpeg conversion for job %s", job_id)
                 run_command(command)
-            if output_path.stat().st_size > MAX_INPUT_BYTES:
+            output_size = output_path.stat().st_size
+            maximum_output_bytes = (
+                X_MAX_OUTPUT_BYTES
+                if media_target == "x"
+                else MAX_INPUT_BYTES
+            )
+            if output_size > maximum_output_bytes:
                 raise TransformError(
-                    "Transformed output exceeds the Instagram 1 GiB limit"
+                    "Transformed output exceeds the target file-size limit"
                 )
             output_probe = probe_media(output_path)
             output_details = validate_output_probe(
@@ -371,6 +382,7 @@ def run() -> None:
                     metadata.get("md5Checksum") or ""
                 ).lower(),
                 "output_object": output_object,
+                "output_size": output_size,
                 "output_url": output_url,
                 "output_url_expires_at": isoformat_utc(expires_at),
                 "content_type": content_type,

@@ -90,6 +90,57 @@ class FfmpegIntegrationTest(unittest.TestCase):
             self.assertEqual(details["video_codec"], "h264")
             self.assertEqual(details["audio_codec"], "aac")
 
+    def test_x_landscape_video_is_normalized_to_1080p_without_padding(self):
+        with tempfile.TemporaryDirectory() as temp:
+            input_path = Path(temp) / "input.mp4"
+            output_path = Path(temp) / "output.mp4"
+            run_command(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=640x360:rate=30",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=1000:sample_rate=48000",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libx265",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    str(input_path),
+                ]
+            )
+            input_probe = probe_media(input_path)
+            run_command(
+                build_video_command(
+                    input_path,
+                    output_path,
+                    "000000",
+                    "30",
+                    "4.2",
+                    "x",
+                    input_probe,
+                )
+            )
+            details = validate_output_probe(
+                probe_media(output_path),
+                "video",
+                "x",
+            )
+            self.assertEqual(details["width"], 1920)
+            self.assertEqual(details["height"], 1080)
+            self.assertEqual(details["video_codec"], "h264")
+            self.assertEqual(details["audio_codec"], "aac")
+
 
 if __name__ == "__main__":
     unittest.main()

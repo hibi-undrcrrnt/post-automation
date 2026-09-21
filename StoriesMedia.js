@@ -784,7 +784,8 @@ function getOrCreateStoriesPreparationJob_(row, rowNumber, enabledTargets) {
       job.x &&
       job.x.postState &&
       job.x.postState !== 'not_started'
-    );
+    ) ||
+    Boolean(job.x && job.x.video);
   if (hasExternalProgress) {
     throw new Error(
       '投稿処理開始後に予約行が変更されました。手動確認してください。'
