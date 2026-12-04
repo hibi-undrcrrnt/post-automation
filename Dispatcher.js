@@ -317,7 +317,8 @@ function deleteDispatchTriggers_(handlers) {
     .forEach(trigger => ScriptApp.deleteTrigger(trigger));
 }
 
-// 旧来の定時処理を止め、起動役を毎分動かす。
+// 起動役を毎分動かす。旧来の定時処理のトリガーが残っていれば消す
+// （その処理のコードは、もうこのプロジェクトにない）。
 function switchToDispatcher() {
   deleteDispatchTriggers_(DISPATCH_LEGACY_HANDLERS.concat(['dispatch']));
   ScriptApp.newTrigger('dispatch').timeBased().everyMinutes(1).create();
