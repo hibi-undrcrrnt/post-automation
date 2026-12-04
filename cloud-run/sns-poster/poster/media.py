@@ -5,6 +5,7 @@ from __future__ import annotations
 import mimetypes
 import re
 import shutil
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -109,12 +110,15 @@ class MediaStore:
         self.background_color = normalize_background_color(background_color)
         self.signed_url_hours = signed_url_hours
         self._counter = 0
+        # 投稿先ごとの準備が並行に呼ぶので、番号とクライアントの生成を守る。
+        self._lock = threading.Lock()
         self._transformed: dict[tuple[str, str], LocalMedia] = {}
         self._storage = None
 
     def _new_path(self, suffix: str) -> Path:
-        self._counter += 1
-        return self.workdir / f"media-{self._counter}{suffix}"
+        with self._lock:
+            self._counter += 1
+            return self.workdir / f"media-{self._counter}{suffix}"
 
     def _storage_client(self):
         if self._storage is None:

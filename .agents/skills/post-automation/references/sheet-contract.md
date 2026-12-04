@@ -5,36 +5,55 @@ Use this reference before changing spreadsheet reads/writes or status behavior.
 ## Current Spreadsheet
 
 - Spreadsheet ID: `1tv3WyINPLComoybseAXIu-SOJ98DQ2C0NbCxieQEW3c`
-- Title: `X自動投稿`
+- Title: `自動投稿スケジュール`
 - Timezone: `Asia/Tokyo`
-- Visible tab: `config`
+- Tab: `config`
 
 Always confirm metadata with the Google Sheets connector before relying on these values for live work.
 
 ## Columns
 
+Columns are found by header name (row 1), so order may change. Current layout:
+
 | Column | Header | Meaning |
 | --- | --- | --- |
-| A | `datetime` | Scheduled post time. Interpret in spreadsheet / Apps Script timezone. |
-| B | `text` | X/Twitter post body. Preserve newlines. |
-| C | `image` | Google Drive file URL for image media. Optional. |
-| D | `video` | Google Drive file URL for video media. Optional. |
-| E | `status` | Processing state. `posted` and `error` are terminal by default. Empty means pending. |
-| F | `post_date` | Success timestamp or error details, depending on current implementation. |
-| G | `text_count` | Character count or helper metadata. Do not require this for posting unless requested. |
+| A | `datetime` | Scheduled time in the sheet timezone (`2026/12/05 18:00:00`). Blank rows are never posted. |
+| B | `text` | Post body / caption. Preserve newlines. Not used for Stories. |
+| C | `image` | Drive file URL or `gs://bucket/object`. Optional. |
+| D | `video` | Drive file URL or `gs://bucket/object`. Optional. |
+| E | `status` | Blank = pending. `running`, `posted`, `partial`, `error`, `unknown`. Written by the system. |
+| F | `post_date` | Timestamp of the last successful publish. |
+| G | `x_post` | Checkbox: post to X. |
+| H | `instagram_post` | Checkbox: Instagram feed (image) or Reel (video). |
+| I | `instagram_stories` | Checkbox: Instagram Stories. |
+| J | `error_log` | Timestamped summary of problems. |
+| K | `id` | Row identifier assigned by the dispatcher. |
+| L | `x_result` | Result for X. |
+| M | `instagram_post_result` | Result for the Instagram post. |
+| N | `instagram_stories_result` | Result for Stories. |
+
+## Result Cells
+
+| Value | Meaning |
+| --- | --- |
+| blank | Not attempted yet. |
+| `publishing` | A publish call has started. Always replaced when the call returns. |
+| `https://…` or `posted:<id>` | Posted. Skipped on rerun. |
+| `error: …` | Definitely not posted. Retried on rerun. |
+| `unknown: …` (or any other text) | Outcome unclear. Never touched by the system until a human edits it. |
 
 ## Row Rules
 
 - Row 1 is the header row.
-- Pending rows usually have blank `status`.
-- Skip blank `datetime` rows.
-- Skip future `datetime` rows.
-- Write `posted` only after the X API call returns success.
-- Write `error` and a useful message when media upload or posting fails.
+- The dispatcher starts rows whose `status` is blank, with a `datetime` that has arrived and at least one target checked. Rows with media start 5 minutes early; the job waits and publishes on time.
+- Rows more than 24 hours late are set to `error` instead of being posted.
+- Rows stuck in `running` for 60 minutes are set to `error`.
+- Overall `status`: `posted` if every checked target is posted, `partial` if some are, `unknown` if any target is unknown, otherwise `error`.
+- To retry failed targets: set `datetime` to now and clear `status`. To cancel a pending row: clear `datetime` (or uncheck all targets).
 
 ## Connector Read Rules
 
 - Read spreadsheet metadata first.
-- Use the exact visible tab name from metadata.
-- Use bounded ranges such as `A1:G20`, then page if more rows are needed.
+- Use the exact tab name from metadata.
+- Use bounded ranges such as `A1:N40`, then page if more rows are needed.
 - Do not scan whole columns or whole grids unless the cell count is safely bounded.

@@ -1,4 +1,5 @@
 import sys
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -185,6 +186,32 @@ class RunTest(unittest.TestCase):
         # すべての準備が終わってから、公開が始まる
         self.assertLess(
             events.index("ig:wait:c-STORIES"), events.index("x:create_post")
+        )
+
+    def test_targets_are_prepared_at_the_same_time(self):
+        deps, _ = make_deps(make_row())
+        barrier = threading.Barrier(2, timeout=5)
+        transform = deps.media.transform
+
+        def waiting_transform(source, target):
+            # 2つの投稿先がそろうまで進めない。順番に準備していると時間切れで失敗する。
+            barrier.wait()
+            return transform(source, target)
+
+        deps.media.transform = waiting_transform
+        summary = pipeline.run("abc12345", deps)
+
+        self.assertEqual(summary.status, "posted")
+        # 公開の順番は、並行に準備しても投稿先の並びどおり
+        results = [
+            next(k for k in w if k.endswith("_result"))
+            for w in deps.sheet.writes
+            if any(k.endswith("_result") for k in w)
+        ]
+        self.assertEqual(
+            results,
+            ["x_result", "x_result", "instagram_stories_result",
+             "instagram_stories_result"],
         )
 
     def test_publishing_marker_is_written_before_each_publish(self):

@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
@@ -251,12 +252,20 @@ def run(row_id: str, deps: Deps, max_wait_seconds: float = 20 * 60) -> Summary:
     plans: list[tuple[Target, Callable[[], tuple[str, str]]]] = []
     if pending:
         media, media_error = _fetch_media(row, deps)
-        for target in pending:
+
+        def prepare(target: Target) -> Callable[[], tuple[str, str]]:
+            if media_error is not None:
+                raise media_error
+            deps.log(f"{target.label}: 準備を始めます")
+            return PREPARERS[target.header](row, media, deps)
+
+        # 準備（変換・アップロード・処理待ち）は投稿先どうしで独立なので並行に進める。
+        # シートへの書き込みは、このスレッドだけで行う。
+        with ThreadPoolExecutor(max_workers=len(pending)) as pool:
+            futures = [(target, pool.submit(prepare, target)) for target in pending]
+        for target, future in futures:
             try:
-                if media_error is not None:
-                    raise media_error
-                deps.log(f"{target.label}: 準備を始めます")
-                plans.append((target, PREPARERS[target.header](row, media, deps)))
+                plans.append((target, future.result()))
             except Exception as error:  # 準備の失敗は、まだ何も出していない
                 cell = error_cell(error)
                 deps.sheet.write_cells(row_id, {target.result_header: cell})

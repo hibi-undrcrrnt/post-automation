@@ -1,58 +1,57 @@
 ---
 name: post-automation
-description: Work on the /home/kyhrysk/post-automation Apps Script project that reads a Google Sheet schedule and posts text, images, or videos to X/Twitter. Use when Codex is asked to inspect, debug, modify, deploy, or explain this repository, its clasp configuration, appsscript.json scopes, コード.js Apps Script code, or the backing Google Sheet named X自動投稿.
+description: Work on the /home/kyhrysk/post-automation project that reads a Google Sheet schedule and posts text, images, or videos to X/Twitter and Instagram (feed/Reels and Stories). Use when asked to inspect, debug, modify, deploy, or explain this repository, its Apps Script dispatcher (Dispatcher.js, clasp, appsscript.json), the Cloud Run job sns-poster, or the backing Google Sheet named 自動投稿スケジュール.
 ---
 
 # Post Automation
 
 ## Purpose
 
-Use this skill for the X/Twitter scheduled-post automation in `/home/kyhrysk/post-automation`. Keep changes grounded in the Apps Script runtime, the backing Google Sheet, and X API authentication constraints.
+Use this skill for the scheduled-post automation in `/home/kyhrysk/post-automation`. A row in the schedule sheet is posted by a Cloud Run job; Apps Script only starts that job.
 
 ## Project Map
 
-- `コード.js`: Apps Script source for OAuth 1.0a signing, media upload, tweet creation, sheet polling, and trigger setup.
+- `Dispatcher.js`: Apps Script. Runs every minute, finds due rows, assigns an `id`, sets `status` to `running`, and starts the Cloud Run job `sns-poster` with `ROW_ID`. It never talks to X or Instagram.
+- `cloud-run/sns-poster/`: the job. `post_main.py` is the entry point; `poster/pipeline.py` holds the row flow; `poster/x_api.py`, `poster/instagram_api.py`, `poster/media.py`, `poster/sheet.py`, `poster/credentials.py` are the edges; `transformer/core.py` is the ffmpeg logic.
+- `README.md` and `cloud-run/sns-poster/README.md`: architecture, sheet columns, setup, deploy commands.
 - `appsscript.json`: Apps Script manifest and OAuth scopes.
 - `.clasp.json`: clasp project binding. Do not expose script IDs in final answers unless the user asks.
-- `.env`: local secrets or notes. Treat as sensitive; do not print contents unless explicitly required.
-- `package.json`: local tooling, currently centered on `@google/clasp`.
+- `.env`: local secrets. Treat as sensitive; never print contents.
+- `tests/dispatcher.test.cjs`, `cloud-run/sns-poster/tests/`: run with `npm test`.
 
 ## Default Workflow
 
 1. Inspect the relevant local files before editing. Prefer `rg`, `sed`, and `git status --short`.
-2. If sheet behavior matters, use the Google Drive/Sheets connector to read metadata first, then bounded ranges. Do not guess tab names.
+2. If sheet behavior matters, use the Google Sheets connector to read metadata first, then bounded ranges. Do not guess tab names.
 3. Read `references/sheet-contract.md` before changing sheet columns, status semantics, or row-processing logic.
-4. Keep secrets in Apps Script Script Properties. Do not hard-code X API keys or tokens.
-5. Keep Apps Script compatibility in mind: V8 runtime, Apps Script services such as `SpreadsheetApp`, `DriveApp`, `UrlFetchApp`, `PropertiesService`, `ScriptApp`, `Utilities`, and `Logger`.
-6. After edits, run local checks that do not require production credentials. If pushing with clasp, ask for approval before network/deployment commands.
+4. Secrets live in Secret Manager (`sns-poster-credentials`), not in code, the sheet, or Apps Script.
+5. Keep `Dispatcher.js` small and Apps Script compatible (V8; `SpreadsheetApp`, `UrlFetchApp`, `PropertiesService`, `ScriptApp`, `LockService`). Posting logic belongs in the job.
+6. After edits, run `npm test`. Ask before network, deploy, or live-sheet actions.
 
 ## Google Sheet Grounding
 
-The production spreadsheet currently has ID `1tv3WyINPLComoybseAXIu-SOJ98DQ2C0NbCxieQEW3c`, title `X自動投稿`, locale `ja_JP`, timezone `Asia/Tokyo`, and a visible tab named `config`.
-
-Important: `コード.js` may contain stale or unused constants. Prefer metadata from the live sheet over assumptions such as `Sheet1`.
+The production spreadsheet has ID `1tv3WyINPLComoybseAXIu-SOJ98DQ2C0NbCxieQEW3c`, title `自動投稿スケジュール`, timezone `Asia/Tokyo`, and a tab named `config`. Columns are looked up by header name.
 
 ## Implementation Rules
 
-- Process only rows with a scheduled `datetime`, non-empty `text` or media payload, and a non-terminal status.
-- Treat `posted` and `error` as terminal unless the user explicitly asks for retry behavior.
-- Update status and result columns atomically enough for Apps Script constraints: write success only after the X API call succeeds; write error details on catch.
-- For Drive media URLs, extract file IDs robustly and keep `drive.readonly` scope unless write access is necessary.
-- For X media upload, distinguish image upload from chunked video upload.
-- For X posting, preserve OAuth 1.0a signing behavior unless the task is specifically to migrate authentication.
-- Avoid logging secrets, full OAuth headers, or access tokens.
+- Rows are identified by the `id` column, never by row number. Re-find the row before every write.
+- The only state is in the sheet: `status` plus one result cell per target. Do not add state elsewhere.
+- Never retry a publish call (X create post, Instagram media_publish). If the outcome cannot be determined, write `unknown: …` and stop; a human resolves it. Uploads and polling may be retried.
+- Write `publishing` to the result cell before a publish call and replace it afterwards.
+- A target that already has a URL / `posted:<id>` is skipped on rerun; this is what makes retries safe.
+- Targets are independent: one failing must not block the others.
+- Target preparation runs in parallel threads. Sheet writes stay on the main thread.
+- Avoid logging secrets, OAuth headers, access tokens, or signed URLs.
 
 ## Validation
 
-Use the strongest safe checks available for the change:
-
+- `npm test` (Node test for the dispatcher plan, Python unittest for the job; ffmpeg needed for media tests)
 - `git diff --check`
 - `npx clasp status` to inspect local/remote drift when clasp auth is available.
-- `npx clasp push --dry-run` if supported by the installed clasp version; otherwise avoid deployment unless the user asks.
-- Manual review for Apps Script globals and OAuth scopes, because this project has no test suite yet.
 
 ## Deployment Safety
 
-- Do not run `clasp push`, create/delete Apps Script triggers, or modify the live Google Sheet unless the user explicitly requests that action.
+- Do not run `clasp push`, create/delete Apps Script triggers, deploy the Cloud Run job, change secrets, or modify the live Google Sheet unless the user explicitly requests that action.
+- Writing a row with a `datetime` and a checked target to the live sheet publishes a real post. Confirm text, targets, time, and media with the user first.
 - Ask for approval before commands that require network access, Google auth, or deployment.
 - In final answers, state whether changes were only local or also deployed.

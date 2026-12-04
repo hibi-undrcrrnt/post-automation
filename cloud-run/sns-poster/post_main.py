@@ -21,6 +21,7 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -104,14 +105,17 @@ class _LazyInstagram:
         self._session = session
         self._settings = settings
         self._client: InstagramClient | None = None
+        self._lock = threading.Lock()
 
     def __getattr__(self, name: str):
-        if self._client is None:
-            self._client = InstagramClient(
-                self._session,
-                str(self._settings.get("access_token") or ""),
-                str(self._settings.get("api_version") or ""),
-            )
+        # 投稿先ごとの準備が並行に動くので、作るのは1回だけにする。
+        with self._lock:
+            if self._client is None:
+                self._client = InstagramClient(
+                    self._session,
+                    str(self._settings.get("access_token") or ""),
+                    str(self._settings.get("api_version") or ""),
+                )
         return getattr(self._client, name)
 
 
