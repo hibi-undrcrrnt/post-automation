@@ -12,7 +12,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py .
+COPY main.py post_main.py ./
 COPY transformer ./transformer
+COPY poster ./poster
 
 CMD ["python", "main.py"]

@@ -289,3 +289,101 @@ Google Application Default Credentialsが必要になる。
 
 コード変更時は新しいイメージタグでビルドし、Cloud Run Jobを更新する。
 ロールバックできるよう、`latest`だけでなくGit SHAタグも保持する。
+
+---
+
+# 投稿ジョブ（sns-poster）
+
+同じイメージに入っている `post_main.py` は、シートの1行を最初から最後まで
+通しで投稿する Cloud Run Job の入口である。上の変換ジョブ群を置き換える。
+
+## 流れ
+
+1. Apps Script の `dispatch()`（`Dispatcher.js`、毎分）が、時刻の来た行に
+   `id` を振り、`status` を `running` にしてこのジョブを起動する
+2. ジョブが素材を取得（Drive または `gs://`）→ 投稿先ごとに変換 →
+   X へアップロード / Instagram のコンテナ作成 → 予約時刻まで待つ → 公開
+3. 投稿先ごとの結果（URL か失敗理由）と全体の `status` をシートへ書く
+
+途中経過はシートの結果列だけに持つ（`poster/pipeline.py` の冒頭を参照）。
+失敗した投稿先だけ出し直すには、その行の `status` を空に戻す。
+
+## 配備
+
+```bash
+PROJECT_ID="hibi-452314"
+REGION="asia-northeast1"
+SERVICE_ACCOUNT_EMAIL="story-media-transformer@${PROJECT_ID}.iam.gserviceaccount.com"
+BUCKET_NAME="${PROJECT_ID}-story-media"
+SECRET_NAME="sns-poster-credentials"
+IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/story-media/transformer:poster-$(git rev-parse --short HEAD)"
+
+gcloud services enable sheets.googleapis.com secretmanager.googleapis.com \
+  --project="${PROJECT_ID}"
+```
+
+鍵は1つのシークレットにJSONでまとめる。
+
+```json
+{
+  "x": {
+    "consumer_key": "...",
+    "consumer_secret": "...",
+    "access_token": "...",
+    "access_token_secret": "..."
+  },
+  "instagram": { "access_token": "..." }
+}
+```
+
+```bash
+gcloud secrets create "${SECRET_NAME}" --replication-policy=automatic \
+  --project="${PROJECT_ID}"
+gcloud secrets versions add "${SECRET_NAME}" --data-file=- \
+  --project="${PROJECT_ID}"   # 上のJSONを標準入力から渡す
+
+# 読み取りと、Instagramの鍵を自動更新するための版の追加・破棄
+for ROLE in roles/secretmanager.secretAccessor \
+            roles/secretmanager.secretVersionManager; do
+  gcloud secrets add-iam-policy-binding "${SECRET_NAME}" \
+    --member="serviceAccount:${SERVICE_ACCOUNT_EMAIL}" --role="${ROLE}" \
+    --project="${PROJECT_ID}"
+done
+
+gcloud builds submit --tag="${IMAGE}" --project="${PROJECT_ID}"
+
+gcloud run jobs deploy sns-poster \
+  --image="${IMAGE}" --region="${REGION}" --project="${PROJECT_ID}" \
+  --command=python --args=post_main.py \
+  --service-account="${SERVICE_ACCOUNT_EMAIL}" \
+  --cpu=2 --memory=4Gi --task-timeout=45m --max-retries=0 \
+  --set-env-vars="SPREADSHEET_ID=<シートのID>,SHEET_NAME=config,OUTPUT_BUCKET=${BUCKET_NAME},SERVICE_ACCOUNT_EMAIL=${SERVICE_ACCOUNT_EMAIL},SNS_CREDENTIALS_SECRET=projects/${PROJECT_ID}/secrets/${SECRET_NAME}" \
+  --set-secrets="SNS_CREDENTIALS=${SECRET_NAME}:latest"
+
+gcloud storage buckets update "gs://${BUCKET_NAME}" --lifecycle-file=lifecycle.json
+```
+
+`--max-retries=0` は二重投稿を避けるためである。予約シートはサービス
+アカウントへ編集者として共有しておく。
+
+## 手元から1行を今すぐ出す
+
+シートの行に `id` を書き、`status` を `running` にしてから実行する。
+
+```bash
+gcloud run jobs execute sns-poster --region="${REGION}" --project="${PROJECT_ID}" \
+  --update-env-vars="ROW_ID=<行のid>"
+```
+
+## Instagramの鍵
+
+長期トークンは60日で切れる。ジョブは起動のたびに、前回の更新から7日以上
+たっていれば更新して保存し直す。Apps Script が1日1回 `REFRESH_ONLY=1` で
+ジョブを起動するので、投稿がない期間も切れない。切れてしまった場合だけ、
+Meta の開発者画面で発行し直してシークレットへ登録する。
+
+## 切り替え
+
+Apps Script エディタで `switchToDispatcher()` を実行すると、旧来の定時処理
+（`checkAndPost` / `prepareStories` / `prepareInstagramReels`）を止めて
+`dispatch` を毎分動かす。止めるときは `stopDispatcher()`。

@@ -5,7 +5,24 @@
         "type": "Delete"
       },
       "condition": {
-        "age": 3
+        "age": 3,
+        "matchesPrefix": [
+          "x-video/",
+          "instagram-stories/",
+          "instagram-reels/",
+          "posts/"
+        ]
+      }
+    },
+    {
+      "action": {
+        "type": "Delete"
+      },
+      "condition": {
+        "age": 90,
+        "matchesPrefix": [
+          "uploads/"
+        ]
       }
     }
   ]
