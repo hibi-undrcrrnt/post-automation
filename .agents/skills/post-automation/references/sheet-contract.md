@@ -19,7 +19,7 @@ Columns are found by header name (row 1), so order may change. Current layout:
 | --- | --- | --- |
 | A | `datetime` | Scheduled time in the sheet timezone (`2026/12/05 18:00:00`). Blank rows are never posted. |
 | B | `text` | Post body / caption. Preserve newlines. Not used for Stories. |
-| C | `image` | Drive file URL or `gs://bucket/object`. Optional. |
+| C | `image` | Drive file URL or `gs://bucket/object`. Optional. For multiple images, one reference per line in posting order (X: 4, Instagram feed: 10, Stories: 1). |
 | D | `video` | Drive file URL or `gs://bucket/object`. Optional. |
 | E | `status` | Blank = pending. `running`, `posted`, `partial`, `error`, `unknown`. Written by the system. |
 | F | `post_date` | Timestamp of the last successful publish. |

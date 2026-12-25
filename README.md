@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | A | `datetime` | 出す日時。空の行は出ない |
 | B | `text` | 文面 |
-| C | `image` | 画像（Drive のURL、または `gs://バケット/オブジェクト`） |
+| C | `image` | 画像（Drive のURL、または `gs://バケット/オブジェクト`）。複数枚はセル内で改行して1行に1つ、出す順に書く。X は4枚、Instagram は10枚、ストーリーズは1枚まで。Instagram は全部が1枚目の縦横比で切られる |
 | D | `video` | 動画（同上） |
 | E | `status` | 空＝未処理 / `running` / `posted` / `partial` / `error` / `unknown` |
 | F | `post_date` | 出た日時 |

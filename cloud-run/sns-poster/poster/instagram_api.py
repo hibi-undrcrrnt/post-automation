@@ -126,6 +126,30 @@ class InstagramClient:
             raise PostError("InstagramのコンテナIDを取得できませんでした。")
         return str(result["id"])
 
+    def create_carousel_item(self, url: str) -> str:
+        """カルーセルの1枚ぶん。文面は親のコンテナにだけ付ける。"""
+        result = self._request(
+            "POST", "me/media", {"image_url": url, "is_carousel_item": "true"}
+        )
+        if not result.get("id"):
+            raise PostError("InstagramのコンテナIDを取得できませんでした。")
+        return str(result["id"])
+
+    def create_carousel(self, children: list[str], caption: str = "") -> str:
+        """複数枚の投稿。並び順は children の順で、縦横比は1枚目に合わせて切られる。"""
+        result = self._request(
+            "POST",
+            "me/media",
+            {
+                "media_type": "CAROUSEL",
+                "children": ",".join(children),
+                "caption": caption or "",
+            },
+        )
+        if not result.get("id"):
+            raise PostError("InstagramのコンテナIDを取得できませんでした。")
+        return str(result["id"])
+
     def wait_container(self, container_id: str) -> None:
         waited = 0
         while True:
