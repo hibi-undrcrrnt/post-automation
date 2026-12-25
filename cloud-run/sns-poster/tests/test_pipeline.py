@@ -86,7 +86,8 @@ class FakeX:
 
     def upload_image(self, media):
         self.events.append("x:upload_image")
-        return "img1"
+        self.images = getattr(self, "images", 0) + 1
+        return f"img{self.images}"
 
     def upload_video(self, media):
         self.events.append("x:upload_video")
@@ -111,6 +112,15 @@ class FakeInstagram:
         self.events.append(f"ig:container:{product}")
         self.containers.append((product, kind, url, caption))
         return f"c-{product}"
+
+    def create_carousel_item(self, url):
+        self.events.append(f"ig:item:{url.rsplit('/', 1)[-1]}")
+        return f"i-{url.rsplit('/', 1)[-1]}"
+
+    def create_carousel(self, children, caption=""):
+        self.events.append("ig:carousel")
+        self.carousel = (list(children), caption)
+        return "c-CAROUSEL"
 
     def wait_container(self, container_id):
         self.events.append(f"ig:wait:{container_id}")
@@ -187,6 +197,50 @@ class RunTest(unittest.TestCase):
         self.assertLess(
             events.index("ig:wait:c-STORIES"), events.index("x:create_post")
         )
+
+    def images_row(self, count, **enabled):
+        targets = dict(x_post=False, instagram_post=False, instagram_stories=False)
+        targets.update(enabled)
+        return make_row(
+            video="",
+            image="\n".join(f"img-{n}" for n in range(1, count + 1)) + "\n",
+            enabled=targets,
+        )
+
+    def test_multiple_images_keep_order_on_x_and_instagram(self):
+        deps, events = make_deps(
+            self.images_row(3, x_post=True, instagram_post=True)
+        )
+        summary = pipeline.run("abc12345", deps)
+
+        self.assertEqual(summary.status, "posted")
+        self.assertEqual(deps.x.posts, [("本文", ["img1", "img2", "img3"])])
+        self.assertEqual(
+            deps.instagram.carousel, (["i-feed-1", "i-feed-2", "i-feed-3"], "本文")
+        )
+        # 素材の取得は1枚1回だけ。親のコンテナは全部の子の処理が終わってから作る
+        self.assertEqual(events.count("fetch:image"), 3)
+        self.assertLess(events.index("ig:wait:i-feed-3"), events.index("ig:carousel"))
+        self.assertIn("ig:publish:c-CAROUSEL", events)
+
+    def test_single_image_is_not_a_carousel(self):
+        deps, events = make_deps(self.images_row(1, instagram_post=True))
+        pipeline.run("abc12345", deps)
+        self.assertIn("ig:container:FEED", events)
+        self.assertNotIn("ig:carousel", events)
+
+    def test_too_many_images_are_rejected_per_target(self):
+        deps, _ = make_deps(self.images_row(5, x_post=True, instagram_post=True))
+        summary = pipeline.run("abc12345", deps)
+        self.assertEqual(summary.status, "partial")
+        self.assertIn("4枚まで", deps.sheet.cells["x_result"])
+        self.assertEqual(deps.x.posts, [])
+
+        deps, _ = make_deps(self.images_row(11, instagram_post=True))
+        self.assertEqual(pipeline.run("abc12345", deps).status, "error")
+
+        deps, _ = make_deps(self.images_row(2, instagram_stories=True))
+        self.assertEqual(pipeline.run("abc12345", deps).status, "error")
 
     def test_targets_are_prepared_at_the_same_time(self):
         deps, _ = make_deps(make_row())

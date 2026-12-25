@@ -200,6 +200,21 @@ class InstagramClientTest(unittest.TestCase):
             session.calls[0][2]["headers"], {"Authorization": "Bearer token"}
         )
 
+    def test_carousel_parameters(self):
+        client, session = self.make(
+            [FakeResponse(200, {"id": "1"}), FakeResponse(200, {"id": "9"})]
+        )
+        self.assertEqual(client.create_carousel_item("https://i"), "1")
+        self.assertEqual(client.create_carousel(["1", "2"], caption="本文"), "9")
+        sent = [call[2]["data"] for call in session.calls]
+        self.assertEqual(
+            sent[0], {"image_url": "https://i", "is_carousel_item": "true"}
+        )
+        self.assertEqual(
+            sent[1],
+            {"media_type": "CAROUSEL", "children": "1,2", "caption": "本文"},
+        )
+
     def test_wait_container_polls_until_finished_or_fails(self):
         client, session = self.make(
             [

@@ -42,6 +42,8 @@ STATUS_UNKNOWN = "unknown"
 
 PUBLISHING = "publishing"
 MAX_CELL_TEXT = 1500
+X_MAX_IMAGES = 4
+INSTAGRAM_MAX_IMAGES = 10
 
 
 @dataclass
@@ -137,15 +139,23 @@ def format_timestamp(value: datetime) -> str:
 # 公開の関数は (投稿ID, URL) を返す。
 
 
+def split_references(cell: str) -> list[str]:
+    """image列の参照を並び順に返す。複数枚はセル内の改行で区切る。"""
+    return [line.strip() for line in str(cell or "").splitlines() if line.strip()]
+
+
 def prepare_x(row: Row, media: dict[str, Any], deps: Deps):
-    if media.get("image") and media.get("video"):
+    images = media.get("images") or []
+    if images and media.get("video"):
         raise PostError(
             "Xには画像と動画を同じポストへ同時に付けられません。"
             "image列かvideo列のどちらか一方にしてください。"
         )
-    media_ids: list[str] = []
-    if media.get("image"):
-        media_ids.append(deps.x.upload_image(media["image"]))
+    if len(images) > X_MAX_IMAGES:
+        raise PostError(
+            f"Xに付けられる画像は{X_MAX_IMAGES}枚までです（{len(images)}枚）。"
+        )
+    media_ids: list[str] = [deps.x.upload_image(image) for image in images]
     if media.get("video"):
         converted = deps.media.transform(media["video"], "x")
         media_ids.append(deps.x.upload_video(converted))
@@ -168,14 +178,29 @@ def _instagram_publisher(deps: Deps, container_id: str):
 
 
 def prepare_instagram_post(row: Row, media: dict[str, Any], deps: Deps):
+    images = media.get("images") or []
     if media.get("video"):
         converted = deps.media.transform(media["video"], "reels")
         url = deps.media.publish_url(converted, f"{row.row_id}/reels")
         container_id = deps.instagram.create_container(
             product="REELS", kind="video", url=url, caption=row.text
         )
-    elif media.get("image"):
-        converted = deps.media.to_jpeg(media["image"])
+    elif len(images) > INSTAGRAM_MAX_IMAGES:
+        raise PostError(
+            f"Instagramに付けられる画像は{INSTAGRAM_MAX_IMAGES}枚までです"
+            f"（{len(images)}枚）。"
+        )
+    elif len(images) > 1:
+        children: list[str] = []
+        for number, image in enumerate(images, start=1):
+            converted = deps.media.to_jpeg(image)
+            url = deps.media.publish_url(converted, f"{row.row_id}/feed-{number}")
+            children.append(deps.instagram.create_carousel_item(url))
+        for child in children:
+            deps.instagram.wait_container(child)
+        container_id = deps.instagram.create_carousel(children, caption=row.text)
+    elif images:
+        converted = deps.media.to_jpeg(images[0])
         url = deps.media.publish_url(converted, f"{row.row_id}/feed")
         container_id = deps.instagram.create_container(
             product="FEED", kind="image", url=url, caption=row.text
@@ -187,7 +212,10 @@ def prepare_instagram_post(row: Row, media: dict[str, Any], deps: Deps):
 
 
 def prepare_instagram_stories(row: Row, media: dict[str, Any], deps: Deps):
-    source = media.get("video") or media.get("image")
+    images = media.get("images") or []
+    if len(images) > 1 and not media.get("video"):
+        raise PostError("Storiesに出せる画像は1枚だけです。行を分けてください。")
+    source = media.get("video") or (images[0] if images else None)
     if not source:
         raise PostError("Stories投稿用の画像または動画がありません。")
     kind = "video" if media.get("video") else "image"
@@ -317,8 +345,11 @@ def run(row_id: str, deps: Deps, max_wait_seconds: float = 20 * 60) -> Summary:
 def _fetch_media(row: Row, deps: Deps):
     media: dict[str, Any] = {}
     try:
-        if row.image.strip():
-            media["image"] = deps.media.fetch(row.image.strip(), "image")
+        references = split_references(row.image)
+        if references:
+            media["images"] = [
+                deps.media.fetch(reference, "image") for reference in references
+            ]
         if row.video.strip():
             media["video"] = deps.media.fetch(row.video.strip(), "video")
     except Exception as error:
