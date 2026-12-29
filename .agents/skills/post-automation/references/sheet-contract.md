@@ -31,6 +31,11 @@ Columns are found by header name (row 1), so order may change. Current layout:
 | L | `x_result` | Result for X. |
 | M | `instagram_post_result` | Result for the Instagram post. |
 | N | `instagram_stories_result` | Result for Stories. |
+| O | `youtube_post` | Checkbox: YouTube, public, video only. Vertical or square up to 3 minutes becomes a Short. |
+| P | `youtube_title` | Optional title (max 100 characters, no `<` or `>`). Blank = first line of `text` up to the first `#`. |
+| Q | `youtube_result` | Result for YouTube. |
+
+The three YouTube columns are optional for the job; the dispatcher adds them if missing.
 
 ## Result Cells
 
@@ -45,7 +50,7 @@ Columns are found by header name (row 1), so order may change. Current layout:
 ## Row Rules
 
 - Row 1 is the header row.
-- The dispatcher starts rows whose `status` is blank, with a `datetime` that has arrived and at least one target checked. Rows with media start 5 minutes early; the job waits and publishes on time.
+- The dispatcher starts rows whose `status` is blank, with a `datetime` that has arrived and at least one target checked. Rows with media start 5 minutes early (15 when `youtube_post` is checked); the job waits and publishes on time.
 - Rows more than 24 hours late are set to `error` instead of being posted.
 - Rows stuck in `running` for 60 minutes are set to `error`.
 - Overall `status`: `posted` if every checked target is posted, `partial` if some are, `unknown` if any target is unknown, otherwise `error`.
@@ -55,5 +60,5 @@ Columns are found by header name (row 1), so order may change. Current layout:
 
 - Read spreadsheet metadata first.
 - Use the exact tab name from metadata.
-- Use bounded ranges such as `A1:N40`, then page if more rows are needed.
+- Use bounded ranges such as `A1:Q40`, then page if more rows are needed.
 - Do not scan whole columns or whole grids unless the cell count is safely bounded.

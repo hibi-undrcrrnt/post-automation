@@ -1,6 +1,6 @@
 ---
 name: post-automation
-description: Work on the /home/kyhrysk/post-automation project that reads a Google Sheet schedule and posts text, images, or videos to X/Twitter and Instagram (feed/Reels and Stories). Use when asked to inspect, debug, modify, deploy, or explain this repository, its Apps Script dispatcher (Dispatcher.js, clasp, appsscript.json), the Cloud Run job sns-poster, or the backing Google Sheet named 自動投稿スケジュール.
+description: Work on the /home/kyhrysk/post-automation project that reads a Google Sheet schedule and posts text, images, or videos to X/Twitter, Instagram (feed/Reels and Stories), and YouTube (Shorts/videos). Use when asked to inspect, debug, modify, deploy, or explain this repository, its Apps Script dispatcher (Dispatcher.js, clasp, appsscript.json), the Cloud Run job sns-poster, or the backing Google Sheet named 自動投稿スケジュール.
 ---
 
 # Post Automation
@@ -11,9 +11,10 @@ Use this skill for the scheduled-post automation in `/home/kyhrysk/post-automati
 
 ## Project Map
 
-- `Dispatcher.js`: Apps Script. Runs every minute, finds due rows, assigns an `id`, sets `status` to `running`, and starts the Cloud Run job `sns-poster` with `ROW_ID`. It never talks to X or Instagram.
-- `cloud-run/sns-poster/`: the job. `post_main.py` is the entry point; `poster/pipeline.py` holds the row flow; `poster/x_api.py`, `poster/instagram_api.py`, `poster/media.py`, `poster/sheet.py`, `poster/credentials.py` are the edges; `transformer/core.py` is the ffmpeg logic.
+- `Dispatcher.js`: Apps Script. Runs every minute, finds due rows, assigns an `id`, sets `status` to `running`, and starts the Cloud Run job `sns-poster` with `ROW_ID`. It never talks to X, Instagram, or YouTube.
+- `cloud-run/sns-poster/`: the job. `post_main.py` is the entry point; `poster/pipeline.py` holds the row flow; `poster/x_api.py`, `poster/instagram_api.py`, `poster/youtube_api.py`, `poster/media.py`, `poster/sheet.py`, `poster/credentials.py` are the edges; `transformer/core.py` is the ffmpeg logic.
 - `README.md` and `cloud-run/sns-poster/README.md`: architecture, sheet columns, setup, deploy commands.
+- `tools/youtube_auth.py`: one-time YouTube consent; the user runs it, and it stores the refresh token in Secret Manager.
 - `appsscript.json`: Apps Script manifest and OAuth scopes.
 - `.clasp.json`: clasp project binding. Do not expose script IDs in final answers unless the user asks.
 - `.env`: local secrets. Treat as sensitive; never print contents.
@@ -36,7 +37,7 @@ The production spreadsheet has ID `1tv3WyINPLComoybseAXIu-SOJ98DQ2C0NbCxieQEW3c`
 
 - Rows are identified by the `id` column, never by row number. Re-find the row before every write.
 - The only state is in the sheet: `status` plus one result cell per target. Do not add state elsewhere.
-- Never retry a publish call (X create post, Instagram media_publish). If the outcome cannot be determined, write `unknown: …` and stop; a human resolves it. Uploads and polling may be retried.
+- Never retry a publish call (X create post, Instagram media_publish, the YouTube switch to public). If the outcome cannot be determined, write `unknown: …` and stop; a human resolves it. Uploads and polling may be retried.
 - Write `publishing` to the result cell before a publish call and replace it afterwards.
 - A target that already has a URL / `posted:<id>` is skipped on rerun; this is what makes retries safe.
 - Targets are independent: one failing must not block the others.

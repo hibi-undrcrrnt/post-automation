@@ -1,6 +1,6 @@
 """1行ぶんの投稿の流れ。
 
-外部とのやり取り（シート・素材・X・Instagram・時計）はすべて引数で受け取り、
+外部とのやり取り（シート・素材・X・Instagram・YouTube・時計）はすべて引数で受け取り、
 ここには判断だけを書く。途中経過はシートの結果列だけに持つ。
 
 結果列（投稿先ごとに1セル）の値:
@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from .errors import AmbiguousPostError, PostError
+from .youtube_api import check_description, check_title, title_from_text
 
 
 @dataclass(frozen=True)
@@ -26,12 +27,15 @@ class Target:
     header: str
     label: str
     result_header: str
+    # True なら、シートに列がまだなくても動く（選ばれていない扱いにする）。
+    optional: bool = False
 
 
 TARGETS = (
     Target("x_post", "X", "x_result"),
     Target("instagram_post", "Instagram", "instagram_post_result"),
     Target("instagram_stories", "Stories", "instagram_stories_result"),
+    Target("youtube_post", "YouTube", "youtube_result", optional=True),
 )
 
 STATUS_RUNNING = "running"
@@ -44,6 +48,8 @@ PUBLISHING = "publishing"
 MAX_CELL_TEXT = 1500
 X_MAX_IMAGES = 4
 INSTAGRAM_MAX_IMAGES = 10
+# 予約時刻を過ぎて準備したときも、YouTube側の処理をこれだけは待つ。
+YOUTUBE_MIN_PROCESSING_WAIT_SECONDS = 60
 
 
 @dataclass
@@ -56,6 +62,7 @@ class Row:
     status: str
     enabled: dict[str, bool]
     results: dict[str, str]
+    youtube_title: str = ""
 
 
 @dataclass
@@ -64,6 +71,7 @@ class Deps:
     media: Any
     x: Any
     instagram: Any
+    youtube: Any
     now: Callable[[], datetime]
     sleep: Callable[[float], None]
     log: Callable[[str], None] = lambda message: None
@@ -228,10 +236,33 @@ def prepare_instagram_stories(row: Row, media: dict[str, Any], deps: Deps):
     return _instagram_publisher(deps, container_id)
 
 
+def prepare_youtube(row: Row, media: dict[str, Any], deps: Deps):
+    if not media.get("video"):
+        raise PostError("YouTubeへ出す動画がありません。")
+    title = check_title(row.youtube_title or title_from_text(row.text))
+    description = check_description(row.text)
+    # 変換はYouTube側が行うので、元のファイルをそのまま上げる。
+    video_id = deps.youtube.upload_private(media["video"], title, description)
+    remaining = 0.0
+    if row.scheduled_at is not None:
+        remaining = (row.scheduled_at - deps.now()).total_seconds()
+    if not deps.youtube.wait_processed(
+        video_id, max(remaining, YOUTUBE_MIN_PROCESSING_WAIT_SECONDS)
+    ):
+        deps.log("YouTube: 処理が終わる前に公開します（画質は後から上がります）")
+
+    def publish() -> tuple[str, str]:
+        deps.youtube.publish(video_id)
+        return video_id, f"https://www.youtube.com/watch?v={video_id}"
+
+    return publish
+
+
 PREPARERS = {
     "x_post": prepare_x,
     "instagram_post": prepare_instagram_post,
     "instagram_stories": prepare_instagram_stories,
+    "youtube_post": prepare_youtube,
 }
 
 

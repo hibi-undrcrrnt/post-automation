@@ -14,6 +14,8 @@ const DISPATCH_JOB_NAME = 'sns-poster';
 // 画像・動画がある行は、準備の時間を見込んでこの分だけ早く起動する。
 // ジョブは準備を済ませたあと、予約時刻まで待ってから公開する。
 const DISPATCH_LEAD_MINUTES = 5;
+// YouTube は上げたあとの処理に時間がかかるので、さらに早く起動する。
+const DISPATCH_YOUTUBE_LEAD_MINUTES = 15;
 // 予約時刻をこれ以上過ぎた未処理の行は、古い予約の誤爆を防ぐため出さない。
 const DISPATCH_MAX_LATE_HOURS = 24;
 // 起動からこれだけ経っても「実行中」のままなら、異常終了として扱う。
@@ -39,11 +41,15 @@ const DISPATCH_ADDED_HEADERS = [
   'x_result',
   'instagram_post_result',
   'instagram_stories_result',
+  'youtube_post',
+  'youtube_title',
+  'youtube_result',
 ];
 const DISPATCH_TARGET_HEADERS = [
   'x_post',
   'instagram_post',
   'instagram_stories',
+  'youtube_post',
 ];
 const DISPATCH_RUNNING = 'running';
 
@@ -96,7 +102,10 @@ function planDispatch_(rows, headers, nowMs, startedAtById) {
     const hasMedia =
       String(row[headers.image] || '').trim() !== '' ||
       String(row[headers.video] || '').trim() !== '';
-    const leadMs = hasMedia ? DISPATCH_LEAD_MINUTES * 60 * 1000 : 0;
+    const leadMinutes = dispatchIsEnabled_(row[headers.youtube_post])
+      ? DISPATCH_YOUTUBE_LEAD_MINUTES
+      : DISPATCH_LEAD_MINUTES;
+    const leadMs = hasMedia ? leadMinutes * 60 * 1000 : 0;
     if (nowMs < scheduledMs - leadMs) continue;
     if (nowMs > scheduledMs + DISPATCH_MAX_LATE_HOURS * 60 * 60 * 1000) {
       actions.push({ type: 'expired', rowNumber: rowNumber });

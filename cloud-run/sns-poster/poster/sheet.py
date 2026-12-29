@@ -20,7 +20,10 @@ BASE_HEADERS = (
     "id",
 )
 REQUIRED_HEADERS = BASE_HEADERS + tuple(
-    name for target in TARGETS for name in (target.header, target.result_header)
+    name
+    for target in TARGETS
+    if not target.optional
+    for name in (target.header, target.result_header)
 )
 SHEETS_EPOCH = datetime(1899, 12, 30)
 DATETIME_FORMATS = (
@@ -86,8 +89,11 @@ def cell(row: list[Any], index: int) -> Any:
 
 
 def build_row(values: list[Any], headers: dict[str, int], timezone_name: str) -> Row:
+    def value_of(name: str) -> Any:
+        return cell(values, headers[name]) if name in headers else ""
+
     def text(name: str) -> str:
-        value = cell(values, headers[name])
+        value = value_of(name)
         return "" if value is None else str(value)
 
     return Row(
@@ -100,12 +106,13 @@ def build_row(values: list[Any], headers: dict[str, int], timezone_name: str) ->
         video=text("video"),
         status=text("status").strip(),
         enabled={
-            target.header: parse_bool(cell(values, headers[target.header]))
+            target.header: parse_bool(value_of(target.header))
             for target in TARGETS
         },
         results={
             target.result_header: text(target.result_header) for target in TARGETS
         },
+        youtube_title=text("youtube_title").strip(),
     )
 
 

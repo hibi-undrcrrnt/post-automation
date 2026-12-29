@@ -1,6 +1,6 @@
 # post-automation
 
-予約シートに1行書くと、X と Instagram（投稿・ストーリーズ）へ出す仕組み。
+予約シートに1行書くと、X・Instagram（投稿・ストーリーズ）・YouTube へ出す仕組み。
 
 ```
 予約シート ──(毎分)── Apps Script: dispatch() ──起動──▶ Cloud Run Job: sns-poster
@@ -32,13 +32,16 @@
 | J | `error_log` | 失敗の内容 |
 | K | `id` | 行の識別子。起動役が振る。行の特定は行番号ではなくこれで行う |
 | L〜N | `x_result` / `instagram_post_result` / `instagram_stories_result` | 投稿先ごとの結果 |
+| O | `youtube_post` | YouTube に公開で出す（動画のみ。縦か正方形で3分以内ならショートになる） |
+| P | `youtube_title` | YouTube の題名。空なら `text` の1行目の、最初の `#` より前。説明文は `text` 全体 |
+| Q | `youtube_result` | YouTube の結果 |
 
 列は見出しの名前で引くので、並べ替えや挿入をしてよい。
 
 ### 動き
 
 - 時刻が来た行を起動する。画像・動画のある行は5分前に起動し、準備を済ませてから
-  予約時刻に公開する
+  予約時刻に公開する。YouTube に出す行は、上げたあとの処理を待つため15分前に起動する
 - 予約時刻を24時間以上過ぎた行は出さずに `error` にする
 - 60分たっても `running` のままの行は `error` にする
 

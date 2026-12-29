@@ -8,7 +8,7 @@
     SHEET_TIMEZONE         datetime列の時間帯（既定: Asia/Tokyo）
     OUTPUT_BUCKET          Instagramへ渡す素材を置くバケット（必須）
     SERVICE_ACCOUNT_EMAIL  署名URLを発行するサービスアカウント（必須）
-    SNS_CREDENTIALS        XとInstagramの鍵（JSON、Secret Managerから渡す。必須）
+    SNS_CREDENTIALS        X・Instagram・YouTubeの鍵（JSON、Secret Managerから渡す。必須）
     SNS_CREDENTIALS_SECRET 鍵を保存しているシークレットの名前
                            （projects/…/secrets/…）。あれば鍵を自動更新する
     BACKGROUND_COLOR       縦長に合わせるときの余白の色（既定: 000000）
@@ -38,6 +38,7 @@ from poster.instagram_api import InstagramClient
 from poster.media import MediaStore
 from poster.sheet import SheetClient
 from poster.x_api import XClient
+from poster.youtube_api import YouTubeClient
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -90,7 +91,16 @@ def build_deps(workdir: Path, credentials: dict, session) -> pipeline.Deps:
                 resource_owner_secret=x["access_token_secret"],
             )
         ),
-        instagram=_LazyInstagram(session, instagram),
+        instagram=_LazyClient(
+            lambda: InstagramClient(
+                session,
+                str(instagram.get("access_token") or ""),
+                str(instagram.get("api_version") or ""),
+            )
+        ),
+        youtube=_LazyClient(
+            lambda: YouTubeClient(session, credentials.get("youtube") or {})
+        ),
         # シートへ書く時刻をシートの時間帯にそろえる。
         now=lambda: datetime.now(zone),
         sleep=time.sleep,
@@ -98,24 +108,19 @@ def build_deps(workdir: Path, credentials: dict, session) -> pipeline.Deps:
     )
 
 
-class _LazyInstagram:
-    """Instagram を使う行でだけ鍵を要求する（Xだけの投稿を鍵の不備で止めない）。"""
+class _LazyClient:
+    """使う行でだけ鍵を要求する（ほかの投稿先を、使わない鍵の不備で止めない）。"""
 
-    def __init__(self, session, settings: dict) -> None:
-        self._session = session
-        self._settings = settings
-        self._client: InstagramClient | None = None
+    def __init__(self, create) -> None:
+        self._create = create
+        self._client = None
         self._lock = threading.Lock()
 
     def __getattr__(self, name: str):
         # 投稿先ごとの準備が並行に動くので、作るのは1回だけにする。
         with self._lock:
             if self._client is None:
-                self._client = InstagramClient(
-                    self._session,
-                    str(self._settings.get("access_token") or ""),
-                    str(self._settings.get("api_version") or ""),
-                )
+                self._client = self._create()
         return getattr(self._client, name)
 
 
