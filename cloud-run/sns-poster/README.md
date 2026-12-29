@@ -127,7 +127,8 @@ Meta の開発者画面で発行し直してシークレットへ登録する。
 
 1. YouTube Data API v3 を有効にする（上の `gcloud services enable` に含む）
 2. [Google Auth Platform](https://console.cloud.google.com/auth/overview?project=hibi-452314)
-   で同意画面を作る。対象は「外部」、公開ステータスは**「本番環境」**にする。
+   で同意画面を確かめる（なければ作る）。対象は「外部」、公開ステータスは
+   **「本番環境」**にする。
    「テスト」のままだと鍵が7日で切れる。自分だけが使うので審査は要らない
 3. [クライアント](https://console.cloud.google.com/auth/clients?project=hibi-452314)
    で「デスクトップ アプリ」の OAuth クライアントを作り、JSON をダウンロードする
