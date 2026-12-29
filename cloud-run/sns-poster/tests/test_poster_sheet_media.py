@@ -127,13 +127,28 @@ class SheetTest(unittest.TestCase):
         self.assertEqual(row.status, "running")
         self.assertEqual(
             row.enabled,
-            {"x_post": True, "instagram_post": False, "instagram_stories": True},
+            {
+                "x_post": True,
+                "instagram_post": False,
+                "instagram_stories": True,
+                # YouTube の列がまだないシートでも、ほかの投稿は止めない
+                "youtube_post": False,
+            },
         )
         self.assertEqual(row.results["instagram_stories_result"], "error: 前回")
         self.assertEqual(
             row.scheduled_at, datetime(2026, 12, 4, 23, 0, 0, tzinfo=TOKYO)
         )
         self.assertIsNone(client.get_row("nope"))
+
+    def test_youtube_columns_are_read_when_present(self):
+        headers = HEADERS + ["youtube_post", "youtube_title", "youtube_result"]
+        values = [""] * 10 + ["abc12345", "", "", "", True, " 題名 ", "error: 前回"]
+        client = SheetClient(FakeSheetsService([headers, values]), "sheet", "config")
+        row = client.get_row("abc12345")
+        self.assertTrue(row.enabled["youtube_post"])
+        self.assertEqual(row.youtube_title, "題名")
+        self.assertEqual(row.results["youtube_result"], "error: 前回")
 
     def test_write_cells_targets_the_row_that_currently_has_the_id(self):
         row = [""] * 10 + ["abc12345"]

@@ -25,6 +25,7 @@ const HEADER = [
   'datetime', 'text', 'image', 'video', 'status', 'post_date',
   'x_post', 'instagram_post', 'instagram_stories', 'error_log',
   'id', 'x_result', 'instagram_post_result', 'instagram_stories_result',
+  'youtube_post', 'youtube_title', 'youtube_result',
 ];
 const headers = context.dispatchHeaderMap_(HEADER);
 const NOW = new Date('2026-12-04T23:00:00+09:00').getTime();
@@ -88,6 +89,29 @@ test('画像や動画がある行は5分前から起動する', () => {
       { type: 'start', rowNumber: 4, id: 'abc12345' },
     ]
   );
+});
+
+test('YouTubeへ出す行は15分前から起動する', () => {
+  const early = new Date(NOW + 14 * MINUTE);
+  const target = { datetime: early, video: 'x', x_post: false };
+  assert.deepEqual(
+    plan([
+      row(Object.assign({}, target, { youtube_post: true })),
+      row(Object.assign({}, target, { x_post: true })),
+      row(Object.assign({}, target, {
+        youtube_post: true, datetime: new Date(NOW + 16 * MINUTE),
+      })),
+    ]),
+    [{ type: 'start', rowNumber: 2, id: '' }]
+  );
+});
+
+test('YouTubeの列がまだないシートでも、ほかの行は動く', () => {
+  const old = HEADER.slice(0, 14);
+  const actions = context.planDispatch_(
+    [old, row({}).slice(0, 14)], context.dispatchHeaderMap_(old), NOW, {}
+  );
+  assert.equal(actions.length, 1);
 });
 
 test('文字列の日時とチェックボックスの文字列表記も読める', () => {

@@ -135,6 +135,28 @@ class FakeInstagram:
         return self.permalink_value
 
 
+class FakeYouTube:
+    def __init__(self, events, processed=True, publish_error=None):
+        self.events = events
+        self.processed = processed
+        self.publish_error = publish_error
+
+    def upload_private(self, media, title, description):
+        self.events.append("yt:upload")
+        self.uploaded = (media, title, description)
+        return "yt1"
+
+    def wait_processed(self, video_id, timeout_seconds):
+        self.events.append(f"yt:wait:{timeout_seconds:.0f}")
+        return self.processed
+
+    def publish(self, video_id):
+        self.events.append(f"yt:publish:{video_id}")
+        if self.publish_error:
+            raise self.publish_error
+        return video_id
+
+
 def make_deps(row, *, now=NOW, **fakes):
     events = []
     clock = {"now": now}
@@ -148,10 +170,11 @@ def make_deps(row, *, now=NOW, **fakes):
         media=fakes.get("media") or FakeMedia(events),
         x=fakes.get("x") or FakeX(events),
         instagram=fakes.get("instagram") or FakeInstagram(events),
+        youtube=fakes.get("youtube") or FakeYouTube(events),
         now=lambda: clock["now"],
         sleep=sleep,
     )
-    for fake in (deps.media, deps.x, deps.instagram):
+    for fake in (deps.media, deps.x, deps.instagram, deps.youtube):
         fake.events = events
     return deps, events
 
@@ -197,6 +220,59 @@ class RunTest(unittest.TestCase):
         self.assertLess(
             events.index("ig:wait:c-STORIES"), events.index("x:create_post")
         )
+
+    def youtube_row(self, **overrides):
+        values = dict(
+            text='(hibi) "omega" #guitarcore #dtm',
+            enabled={"youtube_post": True},
+            results={"youtube_result": ""},
+        )
+        values.update(overrides)
+        return make_row(**values)
+
+    def test_youtube_uploads_early_and_goes_public_on_time(self):
+        deps, events = make_deps(
+            self.youtube_row(scheduled_at=NOW + timedelta(minutes=10))
+        )
+        summary = pipeline.run("abc12345", deps)
+
+        self.assertEqual(summary.status, "posted")
+        self.assertEqual(
+            events,
+            ["fetch:video", "yt:upload", "yt:wait:600", "sleep:600", "yt:publish:yt1"],
+        )
+        # 元の動画を変換せずに上げる。題名はハッシュタグより前
+        self.assertEqual(
+            deps.youtube.uploaded,
+            ("local:drive-video", '(hibi) "omega"', '(hibi) "omega" #guitarcore #dtm'),
+        )
+        self.assertEqual(
+            deps.sheet.cells["youtube_result"], "https://www.youtube.com/watch?v=yt1"
+        )
+
+    def test_youtube_title_column_wins_and_late_rows_still_wait_a_little(self):
+        deps, events = make_deps(self.youtube_row(youtube_title="別の題名"))
+        pipeline.run("abc12345", deps)
+        self.assertEqual(deps.youtube.uploaded[1], "別の題名")
+        self.assertIn("yt:wait:60", events)
+
+    def test_youtube_needs_a_video_and_a_title(self):
+        for overrides in ({"video": "", "image": "img"}, {"text": "#dtm"}):
+            deps, events = make_deps(self.youtube_row(**overrides))
+            self.assertEqual(pipeline.run("abc12345", deps).status, "error")
+            self.assertNotIn("yt:upload", events)
+
+    def test_youtube_failure_does_not_stop_x(self):
+        deps, _ = make_deps(
+            self.youtube_row(
+                enabled={"x_post": True, "youtube_post": True},
+                results={"x_result": "", "youtube_result": ""},
+            ),
+            youtube=FakeYouTube([], publish_error=AmbiguousPostError("途切れた")),
+        )
+        self.assertEqual(pipeline.run("abc12345", deps).status, "unknown")
+        self.assertEqual(deps.sheet.cells["x_result"], "https://x.com/i/status/1999")
+        self.assertTrue(deps.sheet.cells["youtube_result"].startswith("unknown: "))
 
     def images_row(self, count, **enabled):
         targets = dict(x_post=False, instagram_post=False, instagram_stories=False)

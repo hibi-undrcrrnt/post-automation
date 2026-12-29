@@ -13,6 +13,8 @@
    - Instagram の投稿: 動画はリール向けに変換（画像は JPEG 化）→ 非公開の
      Cloud Storage に置いて署名URLを発行 → コンテナ作成 → 処理待ち
    - ストーリーズ: 9:16 の枠へ余白付きで変換 → 同上
+   - YouTube: 元の動画を変換せず「非公開」で上げる → YouTube 側の処理待ち
+     （公開のときに「公開」へ切り替える。途中で失敗した動画は非公開のまま残る）
 4. 予約時刻まで待つ
 5. 投稿先の並び順に公開する。公開の直前に結果列へ `publishing` と書き、
    公開の後に URL か失敗理由へ書き換える
@@ -26,7 +28,7 @@
 
 - `post_main.py` … 入口。環境変数の一覧は冒頭のコメント
 - `poster/pipeline.py` … 1行ぶんの流れと判断（外部とのやり取りは引数で受け取る）
-- `poster/x_api.py` / `poster/instagram_api.py` … 各APIの呼び出し
+- `poster/x_api.py` / `poster/instagram_api.py` / `poster/youtube_api.py` … 各APIの呼び出し
 - `poster/media.py` … 素材の取得・変換・署名URL
 - `poster/sheet.py` … シートの読み書き（`id` で行を探す）
 - `poster/credentials.py` … 鍵の読み込みと Instagram の鍵の自動更新
@@ -52,6 +54,7 @@ SECRET_NAME="sns-poster-credentials"
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
   artifactregistry.googleapis.com drive.googleapis.com \
   sheets.googleapis.com secretmanager.googleapis.com \
+  youtube.googleapis.com \
   --project="${PROJECT_ID}"
 
 gcloud artifacts repositories create story-media \
@@ -83,7 +86,7 @@ gcloud iam service-accounts add-iam-policy-binding "${SERVICE_ACCOUNT_EMAIL}" \
 
 ### 鍵
 
-X と Instagram の鍵は、1つのシークレットにJSONでまとめる。
+X・Instagram・YouTube の鍵は、1つのシークレットにJSONでまとめる。
 
 ```json
 {
@@ -93,7 +96,8 @@ X と Instagram の鍵は、1つのシークレットにJSONでまとめる。
     "access_token": "...",
     "access_token_secret": "..."
   },
-  "instagram": { "access_token": "...", "refreshed_at": "2026-12-05T00:00:00+00:00" }
+  "instagram": { "access_token": "...", "refreshed_at": "2026-12-05T00:00:00+00:00" },
+  "youtube": { "client_id": "...", "client_secret": "...", "refresh_token": "..." }
 }
 ```
 
@@ -116,6 +120,26 @@ Instagram の長期トークンは60日で切れる。ジョブは起動のた�
 7日以上たっていれば更新して保存し直す。Apps Script が1日1回 `REFRESH_ONLY=1` で
 ジョブを起動するので、投稿がない期間も切れない。切れてしまった場合だけ、
 Meta の開発者画面で発行し直してシークレットへ登録する。
+
+#### YouTube の許可
+
+`youtube` の欄は手で書かず、`tools/youtube_auth.py` に書かせる。最初に1回だけ行う。
+
+1. YouTube Data API v3 を有効にする（上の `gcloud services enable` に含む）
+2. [Google Auth Platform](https://console.cloud.google.com/auth/overview?project=hibi-452314)
+   で同意画面を作る。対象は「外部」、公開ステータスは**「本番環境」**にする。
+   「テスト」のままだと鍵が7日で切れる。自分だけが使うので審査は要らない
+3. [クライアント](https://console.cloud.google.com/auth/clients?project=hibi-452314)
+   で「デスクトップ アプリ」の OAuth クライアントを作り、JSON をダウンロードする
+4. 次を実行し、開いたブラウザで投稿するチャンネルを選んで許可する。
+   「確認されていません」の警告は「詳細」から進む
+
+```bash
+python3 tools/youtube_auth.py <ダウンロードしたJSON> <チャンネルID>
+```
+
+保存したら、ダウンロードした JSON は消してよい。許可は、6か月使わないか、
+Google アカウントの設定で取り消すと切れる。切れたら 4 をやり直す。
 
 ### Apps Script を動かすユーザーの権限
 
